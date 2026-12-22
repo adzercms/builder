@@ -30,7 +30,6 @@ use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Component\Security\Http\Attribute\IsGranted;
-use Symfony\Contracts\Translation\TranslatableInterface;
 use Symfony\Contracts\Translation\TranslatorInterface;
 
 use function Symfony\Component\Translation\t;
@@ -56,7 +55,13 @@ final class EditorController extends AbstractController
     private const PICTURES = '_pictures';
     private const FILES = 'files';
     private const DRAWN = 'block';
-    private const PREVIEW = [Screen::Tablet->value => 768, Screen::Phone->value => 375];
+    private const DEVICES = [
+        Screen::Desktop->value => ['icon' => 'desktop'],
+        Screen::TabletWide->value => ['icon' => 'tablet-wide', 'width' => 1024],
+        Screen::Tablet->value => ['icon' => 'tablet', 'width' => 768],
+        Screen::Phone->value => ['icon' => 'phone-wide', 'width' => 568],
+        Screen::PhoneNarrow->value => ['icon' => 'phone', 'width' => 375],
+    ];
 
     public function __construct(
         private readonly PageDocument $document,
@@ -76,6 +81,8 @@ final class EditorController extends AbstractController
 
         return $this->render('@Builder/editor.html.twig', [
             'title' => $document->title(),
+            'fields' => $document->fields(),
+            'settings' => $document->settings(),
             'exit' => $this->generateUrl($exit, $parameters),
             'frame' => $this->url($document, self::FRAME),
             'save' => $this->url($document, self::SAVE),
@@ -85,9 +92,8 @@ final class EditorController extends AbstractController
             'screens' => array_map(static fn (Screen $screen): array => [
                 'id' => $screen->value,
                 'media' => $screen->width(),
-                'width' => self::PREVIEW[$screen->value] ?? null,
-                'label' => self::label($screen),
-            ], Screen::cases()),
+                'label' => t('builder.screen.'.$screen->value, ['from' => (string) $screen->start(), 'to' => (string) $screen->width()]),
+            ] + self::DEVICES[$screen->value] + ['width' => $screen->start()], Screen::cases()),
             'sectors' => $this->sectors(),
             'pictures' => $document->album()->listed(),
             'upload' => $this->url($document, self::PICTURES),
@@ -117,14 +123,25 @@ final class EditorController extends AbstractController
     {
         $sent = json_decode($request->request->getString(self::DOCUMENT), true);
         $outcome = \is_array($sent) ? $this->document->save($document, $sent) : new Refusal(t('builder.refusal.document'));
+        if ($outcome instanceof Refusal) {
+            return $this->json(['message' => $outcome->reason->trans($this->translator)], Response::HTTP_UNPROCESSABLE_ENTITY);
+        }
+        if (isset($outcome[PageDocument::REFUSALS])) {
+            return $this->json([
+                'message' => array_values($outcome[PageDocument::REFUSALS])[0]->reason->trans($this->translator),
+                PageDocument::SETTINGS => $this->renderView($document->fields(), ['input' => $sent[PageDocument::SETTINGS], 'refusals' => $outcome[PageDocument::REFUSALS]]),
+            ], Response::HTTP_UNPROCESSABLE_ENTITY);
+        }
+        if ($outcome[PageDocument::REOPEN]) {
+            $this->addFlash('success', t('builder.saved'));
+        }
 
-        return $outcome instanceof Refusal
-            ? $this->json(['message' => $outcome->reason->trans($this->translator)], Response::HTTP_UNPROCESSABLE_ENTITY)
-            : $this->json([
-                'message' => $this->translator->trans('builder.saved'),
-                PageDocument::VERSION => $outcome[PageDocument::VERSION],
-                PageDocument::BLOCKS => array_map(static fn (BlockRecord $block): array => [PageDocument::ID => $block->getId(), 'anchor' => BlockStyle::anchor($block)], $outcome[PageDocument::BLOCKS]),
-            ]);
+        return $this->json([
+            'message' => $this->translator->trans('builder.saved'),
+            PageDocument::REOPEN => $outcome[PageDocument::REOPEN],
+            PageDocument::VERSION => $outcome[PageDocument::VERSION],
+            PageDocument::BLOCKS => array_map(static fn (BlockRecord $block): array => [PageDocument::ID => $block->getId(), 'anchor' => BlockStyle::anchor($block)], $outcome[PageDocument::BLOCKS]),
+        ]);
     }
 
     #[Route(self::ON_SITE.'/frame', name: self::EDITOR.self::FRAME, requirements: self::NUMBERS, defaults: self::SITE, methods: ['GET'])]
@@ -225,14 +242,5 @@ final class EditorController extends AbstractController
             'pick' => true,
             'album' => ['route' => $route, 'params' => $parameters],
         ]);
-    }
-
-    private static function label(Screen $screen): TranslatableInterface
-    {
-        return match ($screen) {
-            Screen::Desktop => t('builder.screen.desktop'),
-            Screen::Tablet => t('builder.screen.tablet'),
-            Screen::Phone => t('builder.screen.phone'),
-        };
     }
 }

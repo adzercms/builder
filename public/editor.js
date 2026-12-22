@@ -51,12 +51,15 @@ const free = root.dataset.free;
 const loose = kinds.find(kind => kind.type === free);
 const actions = JSON.parse(root.dataset.actions);
 const icons = Object.fromEntries([...root.querySelectorAll('template[data-icon]')].map(one => [one.dataset.icon, one.innerHTML]));
+const canvas = root.querySelector('[data-canvas]');
 const library = root.querySelector('[data-library]');
 const pictured = new Set(sectors.flatMap(({properties}) => properties.filter(({kind}) => kind === 'picture').map(({property}) => property)));
 const anchors = new Set(blocks.map(block => block.anchor));
 const record = document.getElementById('record');
 const panel = root.querySelector('[data-pictures-panel]');
 const refusal = panel.querySelector('[data-pictures-refusal]');
+const settings = root.querySelector('[data-settings]');
+const fields = settings.querySelector('form');
 let version = root.dataset.version;
 let saved = '';
 let agreed = null;
@@ -419,6 +422,7 @@ const setup = editor => {
     editor.on('component:toggled', () => {
         properties.hidden = !editor.getSelected()?.getTraits().length;
         design.hidden = !editor.getSelected();
+        settings.hidden = !design.hidden;
     });
 
     editor.on('block:drag:start', () => editor.UndoManager.stop());
@@ -479,7 +483,7 @@ const pieces = elements.map(({kind, label}) => ({
 }));
 
 const editor = grapesjs.init({
-    container: root.querySelector('[data-canvas]'),
+    container: canvas,
     height: '100%',
     width: 'auto',
     storageManager: false,
@@ -489,7 +493,7 @@ const editor = grapesjs.init({
     protectedCss: '',
     canvas: {styles: [...page.head.querySelectorAll(SHEETS)].map(link => link.href)},
     canvasCss: `${root.dataset.base}.${UNAVAILABLE}{padding:1rem;border:1px dashed;opacity:.6}.${FREE_BODY}:empty,[data-gjs-type="${BOX}"]:empty{min-height:3rem;outline:1px dashed}`,
-    deviceManager: {devices: screens.map(({id, media, width}) => ({id, name: id, width: width ? `${width}px` : '', widthMedia: media ? `${media}px` : ''}))},
+    deviceManager: {default: screens[0].id, devices: screens.map(({id, media, width}) => ({id, name: id, width: `${width}px`, widthMedia: media ? `${media}px` : ''}))},
     mediaCondition: 'max-width',
     domComponents: {disableTextInnerChilds: true},
     layerManager: {appendTo: root.querySelector('[data-layers]'), root: `[data-gjs-type="${BLOCKS}"]`},
@@ -530,7 +534,7 @@ const valuesOf = component => {
 
     return tree.length > 0 ? {elements: JSON.stringify(tree)} : {};
 };
-const documentOf = () => ({version, blocks: placed().map(component => {
+const documentOf = () => ({version, settings: Object.fromEntries(new FormData(fields)), blocks: placed().map(component => {
     const {id, type} = component.get('block');
 
     return {id, type, values: valuesOf(component), style: styleOf(component)};
@@ -552,7 +556,17 @@ const save = async button => {
     try {
         const response = await fetch(root.dataset.save, {method: 'POST', body});
         const answer = await response.json();
+        if (answer.reopen) {
+            leaving = true;
+            location.reload();
+
+            return;
+        }
         status(answer.message, !response.ok);
+        if (answer.settings) {
+            fields.innerHTML = answer.settings;
+            editor.select();
+        }
         if (response.ok) {
             version = answer.version;
             answer.blocks.forEach(({id, anchor}, at) => {
@@ -571,6 +585,19 @@ const save = async button => {
         button.disabled = false;
     }
 };
+
+const fit = id => {
+    const {media: limit, width: device} = screens.find(screen => screen.id === id);
+    const {clientWidth: room, clientHeight: height} = canvas;
+    const width = limit ? device : Math.max(device, room);
+    const zoom = Math.min(1, room / width);
+    editor.Devices.get(id).set({width: `${width}px`, height: zoom < 1 ? `${height / zoom}px` : ''});
+    editor.setDevice(id);
+    editor.Canvas.setZoom(zoom * 100);
+    editor.Canvas.setCoords(room * (zoom - 1) / 2, height * (zoom - 1) / 2);
+};
+
+new ResizeObserver(() => fit(editor.getDevice())).observe(canvas);
 
 const chosen = asset => {
     picking.querySelector('input[type="hidden"]').value = asset.get('name');
@@ -634,10 +661,13 @@ root.addEventListener('click', event => {
     }
     const screen = event.target.closest('[data-screen]');
     if (screen) {
-        editor.setDevice(screen.dataset.screen);
+        fit(screen.dataset.screen);
         for (const button of root.querySelectorAll('[data-screen]')) {
             button.setAttribute('aria-pressed', String(button === screen));
         }
+    }
+    if (event.target.closest('[data-settings-open]')) {
+        editor.select();
     }
     if (event.target.closest('[data-undo]')) {
         editor.UndoManager.undo();
